@@ -23,7 +23,7 @@ export const SHORTCUTS = [
     },
     {
         id: 'undo',
-        label: 'Undo',
+        label: 'Undo (Table Editor: the scenario; a text field: its text)',
         bindings: [{ codes: ['KeyZ'], keys: ['z'], primary: true, shift: false, alt: false }]
     },
     {

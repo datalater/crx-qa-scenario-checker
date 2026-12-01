@@ -66,6 +66,7 @@ import { setupSurroundSelection } from './modules/surround-selection.js';
 import { setupHomeEndKeys } from './modules/home-end-keys.js';
 import { openRootPathDialog } from './modules/root-path-dialog.js';
 import { duplicateRows } from './modules/row-duplicate.js';
+import { createScenarioHistory } from './modules/scenario-history.js';
 import { looksLikeLegacyPass, resetFailedToUnchecked, setPassState } from './modules/pass-state.js';
 import {
     CHECKLIST_COLUMNS,
@@ -269,6 +270,8 @@ const STARTUP_LOADING_MIN_VISIBLE_MS = 900;
 // Restoring the folder must never lock the app: past this, the overlay goes.
 const RESTORE_TIMEOUT_MS = 15000;
 const RESTORE_SKIP_DELAY_MS = 1500;
+// A pause this long in the JSON editor ends one undo step.
+const EDITOR_HISTORY_RUN_MS = 800;
 let restoreSkip = null;
 
 function setLoadingSkipVisible(visible) {
@@ -759,6 +762,7 @@ function loadActiveFile() {
         }
     }
     scrollOwnerKey = activeFile ? getScrollKey(activeFile) : null;
+    scenarioHistory.reset(activeFile ? EL.editing.value : null);
     hintLegacyPass();
     renderTree();
     updateSaveIndicator('saved');
@@ -908,7 +912,21 @@ function validateAndRender() {
     }
 }
 
+let editorHistoryRunStartedAt = 0;
+
+/**
+ * A run of typing in the JSON editor is one step: the merge key only changes
+ * after a pause, so Cmd+Z there takes back a phrase rather than a letter.
+ */
+function recordEditorHistory() {
+    if (applyingHistory) return;
+    const now = Date.now();
+    if (now - editorHistoryRunStartedAt > EDITOR_HISTORY_RUN_MS) editorHistoryRunStartedAt = now;
+    scenarioHistory.record(EL.editing.value, { label: 'JSON 편집', merge: `json:${editorHistoryRunStartedAt}` });
+}
+
 function handleEditorInput() {
+    recordEditorHistory();
     validateAndRender();
     updateActiveFileFromEditor();
     editorFindReplaceManager.syncFromEditorInput();
@@ -1710,6 +1728,7 @@ function resetFailedStepsToUnchecked() {
     if (count === 0) return;
     if (!confirm(`이 파일에서 실패(pass: false)로 표시된 행 ${count}개를 미확인으로 바꿀까요?\n예전에 "아직 확인 안 함"으로 저장된 false를 정리할 때 씁니다. 실제로 실패한 행도 함께 미확인이 됩니다.`)) return;
     resetFailedToUnchecked(currentData.steps, step => !UI.isChecklistDividerStep(step));
+    recordHistoryAs('실패 표시 정리');
     syncToEditor();
     renderChecklist();
     showStatusMessage(`${count}개 행을 미확인으로 바꿨습니다.`);
@@ -1730,6 +1749,7 @@ function handleChecklistContextPin() {
     if (step.pinned === true) delete step.pinned;
     else step.pinned = true;
     closeChecklistContextMenu();
+    recordHistoryAs(step.pinned === true ? '행 고정' : '행 고정 해제');
     syncToEditor();
     renderChecklist();
 }
@@ -1753,6 +1773,7 @@ function handleChecklistContextDelete() {
     if (doomed.length === 0) return;
     doomed.forEach((index) => currentData.steps.splice(index, 1));
     setChecklistRowSelection([]);
+    recordHistoryAs(doomed.length > 1 ? `행 ${doomed.length}개 삭제` : '행 삭제');
     syncToEditor();
     renderChecklist();
     if (doomed.length > 1) showStatusMessage(`행 ${doomed.length}개를 삭제했습니다.`);
@@ -1765,6 +1786,7 @@ function patchChecklistDivider(index, patch) {
     const divider = parseDivider(step?.divider);
     if (!divider) return;
     step.divider = serializeDivider({ ...divider, ...patch });
+    recordHistoryAs('구분선 변경');
     syncToEditor();
     renderChecklist();
 }
@@ -2624,6 +2646,22 @@ function setupCommandPalette() {
             run: () => { void copySelectedRowReference(); }
         },
         {
+            id: 'undoScenario',
+            label: '되돌리기',
+            name: 'Undo',
+            shortcutId: 'undo',
+            isAvailable: () => scenarioHistory.canUndo(),
+            run: () => runScenarioUndo('undo')
+        },
+        {
+            id: 'redoScenario',
+            label: '다시 실행',
+            name: 'Redo',
+            shortcutId: 'redo',
+            isAvailable: () => scenarioHistory.canRedo(),
+            run: () => runScenarioUndo('redo')
+        },
+        {
             id: 'duplicateRows',
             label: '선택한 행 복제',
             name: 'Duplicate Rows',
@@ -2791,6 +2829,7 @@ function renderChecklist() {
         if (!currentData || !Array.isArray(currentData.steps)) return;
         const safeInsertIndex = Math.max(0, Math.min(Number(insertIndex) || 0, currentData.steps.length));
         currentData.steps.splice(safeInsertIndex, 0, entry);
+        recordHistoryAs(entry.divider === undefined ? '행 추가' : '구분선 추가');
         syncToEditor();
         renderChecklist();
     };
@@ -2819,10 +2858,12 @@ function renderChecklist() {
             pinnedOnly,
             onUpdatePass: (idx, val) => {
                 setPassState(currentData.steps[idx], val);
+                recordHistoryAs('판정 변경');
                 syncToEditor();
                 refreshPeer(pinnedOnly);
             },
             onUpdateStep: (idx, field, val) => {
+                recordHistoryAs('셀 편집', `${idx}:${field}`);
                 if (field === 'divider') {
                     currentData.steps[idx].divider = val;
                     syncToEditor();
@@ -3086,6 +3127,7 @@ function duplicateSelectedRows() {
     if (!currentData || !Array.isArray(currentData.steps)) return;
     const copies = duplicateRows(currentData.steps, [...getSelectedStepIndexes()]);
     if (copies.length === 0) return;
+    recordHistoryAs(copies.length > 1 ? `행 ${copies.length}개 복제` : '행 복제');
     syncToEditor();
     renderChecklist();
     setChecklistRowSelection(copies, copies[0]);
@@ -3137,6 +3179,11 @@ function setupChecklistRowSelection() {
     });
 
     // Copy with rows selected and no text in hand copies the rows.
+    // A cell that loses focus closes its undo step.
+    table?.addEventListener('focusout', (event) => {
+        if (event.target.classList?.contains('cell-content')) scenarioHistory.breakMerge();
+    });
+
     document.addEventListener('copy', (event) => {
         if (selectedSteps.size === 0 || isTextEditingElement(document.activeElement)) return;
         if (!document.getSelection()?.isCollapsed) return;
@@ -3575,6 +3622,7 @@ function runChecklistReplace(scope) {
     if (scope === 'all' && !confirm(`"${query.trim()}" ${count}곳을 "${replacement}"(으)로 바꿀까요?\n되돌리기가 없으니 필요하면 먼저 저장해 두세요.`)) return;
 
     replaceInChecklist(currentData, query, replacement, target);
+    recordHistoryAs(`${count}곳 바꾸기`);
     syncToEditor();
     scheduleNoteImageStatusRefresh();
     // The replaced cell usually drops out of the results, so the same index
@@ -3825,12 +3873,34 @@ function toggleAllPass() {
         if (UI.isChecklistDividerStep(step)) return;
         setPassState(step, nextState);
     });
+    recordHistoryAs(nextState === 'pass' ? '전체 통과' : '전체 미확인');
     syncToEditor();
     renderChecklist();
 }
 
+/**
+ * Undo/redo for the scenario being edited. The table and the JSON editor
+ * write to the same document, so they share one history (see
+ * modules/scenario-history.js); switching files starts a new one.
+ */
+const scenarioHistory = createScenarioHistory();
+let pendingHistoryLabel = '';
+let pendingHistoryMerge = null;
+let applyingHistory = false;
+
+/** Labels the step the next write records, for the message after an undo. */
+function recordHistoryAs(label, merge = null) {
+    pendingHistoryLabel = label;
+    pendingHistoryMerge = merge;
+}
+
 function syncToEditor() {
     EL.editing.value = JSON.stringify(currentData, null, 2);
+    if (!applyingHistory) {
+        scenarioHistory.record(EL.editing.value, { label: pendingHistoryLabel, merge: pendingHistoryMerge });
+    }
+    pendingHistoryLabel = '';
+    pendingHistoryMerge = null;
     renderEditorFromCurrentData();
     const activeFile = Workspace.getActiveFile(workspace);
     if (activeFile) {
@@ -3840,6 +3910,51 @@ function syncToEditor() {
         updateSaveIndicator('dirty');
         scheduleSave();
     }
+}
+
+/**
+ * Puts the document back to `text` and redraws both editors. The write is
+ * not recorded again: it is a move through the history, not a change.
+ */
+function applyScenarioText(text) {
+    applyingHistory = true;
+    try {
+        EL.editing.value = text;
+        validateAndRender();
+        updateActiveFileFromEditor();
+        editorFindReplaceManager.syncFromEditorInput();
+    } finally {
+        applyingHistory = false;
+    }
+}
+
+function runScenarioUndo(direction) {
+    const entry = direction === 'redo' ? scenarioHistory.redo() : scenarioHistory.undo();
+    if (!entry) {
+        showStatusMessage(direction === 'redo' ? '다시 실행할 것이 없습니다.' : '되돌릴 것이 없습니다.');
+        return true;
+    }
+    applyScenarioText(entry.text);
+    const what = entry.label ? `: ${entry.label}` : '';
+    showStatusMessage(direction === 'redo' ? `다시 실행했습니다${what}` : `되돌렸습니다${what}`);
+    return true;
+}
+
+/**
+ * Cmd+Z in the Table Editor walks the document history. Inside a text field
+ * the browser's own undo still edits that text, and in the file tree the key
+ * keeps restoring a deleted file.
+ */
+function handleScenarioHistoryKey(event) {
+    const redo = matchShortcut(event, 'redo');
+    if (!redo && !matchShortcut(event, 'undo')) return false;
+    if (event.defaultPrevented) return false;
+    const active = document.activeElement;
+    if (active === EL.editing || isTextEditingElement(active)) return false;
+    if (EL.fileTreePanel?.contains(active)) return false;
+    if (!checklistSearchScopeActive && !EL.checklistPane?.contains(active)) return false;
+    event.preventDefault();
+    return runScenarioUndo(redo ? 'redo' : 'undo');
 }
 
 function scheduleSave() {
@@ -5022,6 +5137,7 @@ function setupEventListeners() {
 }
 
 function handleDocumentKeydown(event) {
+    if (handleScenarioHistoryKey(event)) return;
     if (!matchShortcut(event, 'undo')) return;
     const activeElement = document.activeElement;
     if (activeElement === EL.editing) return;
