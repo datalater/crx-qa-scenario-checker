@@ -373,7 +373,7 @@ after
 | 이미지 관리 | Manage Images | |
 | 폴더 열기 | Open Folder | |
 | JSON 정리 후 저장 | Format and Save JSON | |
-| 키보드 단축키 보기 | Show Keyboard Shortcuts | |
+| 키보드 단축키 보기 | Show Keyboard Shortcuts | `?` (글자를 입력하는 중이 아닐 때) |
 
 지금 실행할 수 없는 명령은 목록에 나오지 않습니다. `선택한 행 참조 복사`는 행을 선택했을 때만, `실패 표시를 모두 미확인으로 되돌리기`는 실패한 행이 있을 때만 보입니다.
 

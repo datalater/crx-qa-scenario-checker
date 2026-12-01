@@ -11,6 +11,12 @@
 //   display        optional key label override for the help modal
 export const SHORTCUTS = [
     {
+        id: 'showShortcuts',
+        label: 'Keyboard shortcuts (not while typing)',
+        // By the character, so it follows the keyboard layout.
+        bindings: [{ keys: ['?'], primary: false, alt: false, display: '?' }]
+    },
+    {
         id: 'save',
         label: 'Save (Table Editor) / Format + Save (JSON Editor)',
         bindings: [{ codes: ['KeyS'], keys: ['s'], primary: true, shift: false, alt: false }]

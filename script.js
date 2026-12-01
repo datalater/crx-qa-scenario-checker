@@ -317,6 +317,7 @@ function init() {
     setupNoteImages();
     setupSurroundSelection();
     setupHomeEndKeys();
+    setupShortcutHelpKey();
     setupChecklistRowSelection();
     setupChecklistColumns();
     setupChecklistStickyHeadings();
@@ -1664,6 +1665,22 @@ function closeChecklistContextMenu() {
     checklistContextTarget = null;
 }
 
+/**
+ * `?` opens the shortcut help, but only when it would not be typed: never in
+ * a text field, a cell being edited or a code editor, and not over another
+ * dialog or the command palette.
+ */
+function setupShortcutHelpKey() {
+    document.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || event.isComposing || !matchShortcut(event, 'showShortcuts')) return;
+        if (isTextEditingElement(document.activeElement)) return;
+        if (document.querySelector('dialog[open]') || commandPalette?.isOpen()) return;
+        if (EL.shortcutsModal && !EL.shortcutsModal.classList.contains('is-hidden')) return;
+        event.preventDefault();
+        openShortcutsModal();
+    });
+}
+
 function openShortcutsModal() {
     const tbody = EL.shortcutsModal?.querySelector('tbody');
     if (tbody) renderShortcutRows(tbody);
@@ -2660,6 +2677,7 @@ function setupCommandPalette() {
             id: 'showShortcuts',
             label: '키보드 단축키 보기',
             name: 'Show Keyboard Shortcuts',
+            shortcutId: 'showShortcuts',
             run: () => openShortcutsModal()
         }
     ];
