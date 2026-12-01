@@ -1628,6 +1628,9 @@ function openChecklistContextMenu(target) {
         // Every selected row, dividers included, is copied as itself.
         const count = getSelectedStepIndexes().size;
         duplicateItem.textContent = count > 1 ? `행 ${count}개 복제` : '행 복제';
+        if (EL.checklistContextDelete) {
+            EL.checklistContextDelete.textContent = count > 1 ? `행 ${count}개 삭제` : '행 삭제';
+        }
     }
     const referenceItem = document.getElementById('checklist-context-copy-reference');
     if (referenceItem) {
@@ -1731,15 +1734,28 @@ function handleChecklistContextPin() {
     renderChecklist();
 }
 
+/**
+ * Deletes the selected rows; the row that was right-clicked is always among
+ * them. Like duplicating, a divider stands for itself, not for its section.
+ */
 function handleChecklistContextDelete() {
     if (checklistContextTarget == null) return;
-    const idx = checklistContextTarget.index;
+    // Closing the menu forgets the target, so it is read first.
+    const target = checklistContextTarget.index;
+    closeChecklistContextMenu();
     if (!currentData || !Array.isArray(currentData.steps)) return;
-    if (idx < 0 || idx >= currentData.steps.length) return;
-    currentData.steps.splice(idx, 1);
+    const indexes = [...getSelectedStepIndexes()];
+    if (!indexes.includes(target)) indexes.push(target);
+    // From the bottom up, so each index still points at its row.
+    const doomed = indexes
+        .filter(index => index >= 0 && index < currentData.steps.length)
+        .sort((a, b) => b - a);
+    if (doomed.length === 0) return;
+    doomed.forEach((index) => currentData.steps.splice(index, 1));
+    setChecklistRowSelection([]);
     syncToEditor();
     renderChecklist();
-    closeChecklistContextMenu();
+    if (doomed.length > 1) showStatusMessage(`행 ${doomed.length}개를 삭제했습니다.`);
 }
 
 /** Rewrites one divider attribute, keeping the rest via parse/serialize. */
