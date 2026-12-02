@@ -1684,7 +1684,10 @@ function openChecklistContextMenu(target) {
 function closeChecklistContextMenu() {
     if (!EL.checklistContextMenu) return;
     EL.checklistContextMenu.hidden = true;
+    closeContextSubmenus();
     checklistContextTarget = null;
+    // Focus left inside the hidden menu would swallow the next keys.
+    if (EL.checklistContextMenu.contains(document.activeElement)) document.activeElement.blur();
 }
 
 /**
@@ -2983,7 +2986,9 @@ function setupNoteImages() {
     noteCells = createNoteCellController({ assets: noteAssets, notify: showStatusMessage });
     noteCells.setupTable(document.getElementById('checklist-table'));
     UI.setupChecklistCellFocus(document.getElementById('checklist-table'));
-    UI.setupChecklistCellNavigation(document.getElementById('checklist-table'));
+    UI.setupChecklistCellNavigation(document.getElementById('checklist-table'), {
+        reveal: cell => revealChecklistRow(cell.closest('tr'))
+    });
     noteImageManager = createNoteImageManager({
         assets: noteAssets,
         getReferences: collectNoteImageReferences,
@@ -3149,7 +3154,7 @@ function duplicateSelectedRows() {
     syncToEditor();
     renderChecklist();
     setChecklistRowSelection(copies, copies[0]);
-    EL.checklistBody?.querySelector(`tr[data-step-index="${copies[0]}"]`)?.scrollIntoView({ block: 'nearest' });
+    revealChecklistRow(EL.checklistBody?.querySelector(`tr[data-step-index="${copies[0]}"]`));
     showStatusMessage(`행 ${copies.length}개를 복제했습니다.`);
 }
 
@@ -3204,7 +3209,7 @@ function enterRowSelectionFromCell(cell) {
     cell.blur();
     if (!Number.isInteger(index)) return;
     setChecklistRowSelection([index], index);
-    row.scrollIntoView({ block: 'nearest' });
+    revealChecklistRow(row);
 }
 
 /** Puts the caret back in a row: the cell last edited, else the first shown. */
@@ -3217,7 +3222,7 @@ function editRowFromSelection(index) {
     const [, wantedField] = (lastEditedCell || '').split(':');
     const cell = cells.find(item => item.dataset.field === wantedField) || cells[0];
     cell.focus();
-    row.scrollIntoView({ block: 'nearest' });
+    revealChecklistRow(row);
 }
 
 function moveChecklistSelection(direction, extend) {
@@ -3235,7 +3240,7 @@ function moveChecklistSelection(direction, extend) {
     );
     if (!next) return;
     setChecklistRowSelection(next.selected, next.anchor, next.focus);
-    EL.checklistBody?.querySelector(`tr[data-step-index="${next.focus}"]`)?.scrollIntoView({ block: 'nearest' });
+    revealChecklistRow(EL.checklistBody?.querySelector(`tr[data-step-index="${next.focus}"]`));
 }
 
 function deleteSelectedRows() {
@@ -3249,6 +3254,72 @@ function deleteSelectedRows() {
     renderChecklist();
     if (next !== null) setChecklistRowSelection([next], next);
     showStatusMessage(indexes.length > 1 ? `행 ${indexes.length}개를 삭제했습니다.` : '행을 삭제했습니다.');
+}
+
+/**
+ * The row menu answers the arrow keys while it is open, like a native menu:
+ * up and down move between its items, right opens a submenu (colour, type)
+ * and left leaves it, Enter or Space runs the item. Without this the keys
+ * reached the page and scrolled it.
+ */
+function visibleMenuItems(container) {
+    return [...container.children].flatMap((child) => {
+        if (child.hidden) return [];
+        if (child.matches('button')) return child.disabled ? [] : [child];
+        // A submenu wrapper shows up as its trigger.
+        const trigger = child.querySelector(':scope > .context-submenu-trigger');
+        return trigger ? [trigger] : [];
+    });
+}
+
+function focusMenuItem(items, index) {
+    if (items.length === 0) return;
+    items[(index + items.length) % items.length].focus();
+}
+
+function closeContextSubmenus() {
+    EL.checklistContextMenu?.querySelectorAll('.context-submenu-wrap.is-open')
+        .forEach(wrap => wrap.classList.remove('is-open'));
+}
+
+function handleChecklistContextMenuKeys(event) {
+    const menu = EL.checklistContextMenu;
+    if (!menu || menu.hidden || event.isComposing) return;
+    const keys = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Enter', ' ', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const active = menu.contains(document.activeElement) ? document.activeElement : null;
+    const submenu = active?.closest('.context-submenu');
+
+    const items = submenu
+        ? [...submenu.querySelectorAll('button')].filter(item => !item.disabled)
+        : visibleMenuItems(menu);
+    const index = active ? items.indexOf(active) : -1;
+
+    if (event.key === 'ArrowDown') return focusMenuItem(items, index + 1);
+    if (event.key === 'ArrowUp') return focusMenuItem(items, index < 0 ? items.length - 1 : index - 1);
+    if (event.key === 'Home') return focusMenuItem(items, 0);
+    if (event.key === 'End') return focusMenuItem(items, items.length - 1);
+    if (event.key === 'ArrowLeft') {
+        if (!submenu) return;
+        const wrap = submenu.closest('.context-submenu-wrap');
+        wrap.classList.remove('is-open');
+        wrap.querySelector('.context-submenu-trigger')?.focus();
+        return;
+    }
+    const wrap = active?.closest('.context-submenu-wrap');
+    const isTrigger = active?.classList.contains('context-submenu-trigger');
+    if (isTrigger && (event.key === 'ArrowRight' || event.key === 'Enter' || event.key === ' ')) {
+        closeContextSubmenus();
+        wrap.classList.add('is-open');
+        const first = wrap.querySelector('.context-submenu button.is-selected') || wrap.querySelector('.context-submenu button');
+        first?.focus();
+        return;
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && active) active.click();
+
 }
 
 /** The menu a right click would open, from the row the keyboard is on. */
@@ -3266,11 +3337,14 @@ function openContextMenuForSelection() {
         x: box.left + 24,
         y: box.bottom
     });
+    focusMenuItem(visibleMenuItems(EL.checklistContextMenu), 0);
     return true;
 }
 
 function setupChecklistBlockMode(table) {
     if (!table) return;
+    // Ahead of the selection keys below, which would move rows instead.
+    document.addEventListener('keydown', handleChecklistContextMenuKeys, true);
     // Before the cell's own Escape handler, which only ends the editing.
     table.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
@@ -3653,7 +3727,33 @@ function layoutChecklistStickyRows(scroller) {
     return edge - headHeight;
 }
 
-/** Scrolls the original row just below the occupied sticky stack. */
+/**
+ * Scrolls the table just enough to show `row` whole. The browser's own
+ * scrollIntoView does not know about what is pinned over the top of the
+ * pane (the header, pinned rows, and the section title that sticks once its
+ * section is scrolled into), so a row it calls visible can sit under them.
+ */
+function revealChecklistRow(row) {
+    const scroller = getChecklistScroller();
+    if (!scroller || !row) return;
+    let covered = (scroller.querySelector('thead')?.getBoundingClientRect().height || 0)
+        + layoutChecklistStickyRows(scroller);
+    // The title of the row's section sticks over it once scrolled past.
+    if (checklistStickyEnabled && !row.classList.contains('is-sticky-heading')) {
+        let previous = row.previousElementSibling;
+        while (previous && !(previous.matches('tr.checklist-divider-row') && !previous.classList.contains('is-divider-code'))) {
+            previous = previous.previousElementSibling;
+        }
+        if (previous?.classList.contains('is-sticky-heading')) covered += previous.getBoundingClientRect().height;
+    }
+    const box = scroller.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    const top = box.top + covered;
+    const bottom = box.bottom - 8;
+    if (rect.top < top) scroller.scrollTop -= top - rect.top;
+    else if (rect.bottom > bottom) scroller.scrollTop += Math.min(rect.bottom - bottom, rect.top - top);
+}
+
 /**
  * The row the reader is at: the selected one, else the first row showing
  * below the header and the pinned titles. -1 when the table is empty.

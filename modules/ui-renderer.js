@@ -973,7 +973,7 @@ function settleCaretInText(cell) {
  * last line to the cell below; inside the text the keys move the caret as
  * usual. Wrapped lines count, since the probe asks the browser.
  */
-export function setupChecklistCellNavigation(table) {
+export function setupChecklistCellNavigation(table, { reveal = null } = {}) {
     if (!table) return;
     const editableCells = row => [...row.querySelectorAll('.cell-content[contenteditable]')]
         // A hidden column has cells, but they cannot take the caret.
@@ -1005,7 +1005,9 @@ export function setupChecklistCellNavigation(table) {
         next.focus();
         // Arriving from below continues on the last line, from above on the first.
         placeCaretAtEdge(next, !up);
-        next.scrollIntoView({ block: 'nearest' });
+        // The caller knows what is pinned over the top of the pane.
+        if (typeof reveal === 'function') reveal(next);
+        else next.scrollIntoView({ block: 'nearest' });
     });
 }
 

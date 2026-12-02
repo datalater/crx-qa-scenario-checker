@@ -32,7 +32,9 @@
     z-index: var(--z-context-submenu);
   }
 
-  .context-submenu-wrap:hover > .context-submenu {
+  /* Hover for the mouse; is-open for the keyboard (see the row menu keys). */
+  .context-submenu-wrap:hover > .context-submenu,
+  .context-submenu-wrap.is-open > .context-submenu {
     display: block;
   }
 
