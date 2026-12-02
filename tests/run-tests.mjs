@@ -30,6 +30,7 @@ import './surround-selection.test.mjs';
 import './home-end-keys.test.mjs';
 import './checklist-cell-navigation.test.mjs';
 import './row-reference.test.mjs';
+import './row-selection-keys.test.mjs';
 import './row-duplicate.test.mjs';
 import './scenario-history.test.mjs';
 import './root-path-dialog.test.mjs';

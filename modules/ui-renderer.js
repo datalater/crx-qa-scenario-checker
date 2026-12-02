@@ -1276,6 +1276,10 @@ export function renderChecklist(container, data, options = {}) {
     // The caller may own the selection (several rows, kept across renders);
     // without one, a click selects the single row here.
     const selectRow = (row, index, event) => {
+        // A plain click on a cell is about the text in it, so it leaves the
+        // row selection alone; with a modifier it picks rows as before.
+        const plain = !event?.metaKey && !event?.ctrlKey && !event?.shiftKey;
+        if (plain && event?.target?.closest?.('.cell-content, .pass-toggle, .cm-editor, button, a, input, select')) return;
         if (typeof onSelectRow === 'function') {
             onSelectRow(index, event);
             return;

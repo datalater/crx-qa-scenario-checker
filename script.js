@@ -67,6 +67,7 @@ import { setupHomeEndKeys } from './modules/home-end-keys.js';
 import { openRootPathDialog } from './modules/root-path-dialog.js';
 import { duplicateRows } from './modules/row-duplicate.js';
 import { createScenarioHistory } from './modules/scenario-history.js';
+import { moveRowSelection, rowAfterDeletion } from './modules/row-selection-keys.js';
 import { looksLikeLegacyPass, resetFailedToUnchecked, setPassState } from './modules/pass-state.js';
 import {
     CHECKLIST_COLUMNS,
@@ -2662,6 +2663,14 @@ function setupCommandPalette() {
             run: () => runScenarioUndo('redo')
         },
         {
+            id: 'openRowMenu',
+            label: '선택한 행 메뉴 열기',
+            name: 'Row Menu',
+            shortcutId: 'openRowMenu',
+            isAvailable: () => selectedSteps.size > 0,
+            run: () => { openContextMenuForSelection(); }
+        },
+        {
             id: 'duplicateRows',
             label: '선택한 행 복제',
             name: 'Duplicate Rows',
@@ -2996,6 +3005,9 @@ function setupNoteImages() {
  */
 const selectedSteps = new Set();
 let selectionAnchorStep = null;
+let selectionFocusStep = null;
+// Where Enter goes back to: the cell last edited, as `${index}:${field}`.
+let lastEditedCell = null;
 
 function getSelectedStepIndexes() {
     const indexes = new Set();
@@ -3005,11 +3017,12 @@ function getSelectedStepIndexes() {
     return indexes;
 }
 
-function setChecklistRowSelection(indexes, anchorIndex = null) {
+function setChecklistRowSelection(indexes, anchorIndex = null, focusIndex = anchorIndex) {
     const steps = currentData?.steps || [];
     selectedSteps.clear();
     [...indexes].forEach((index) => { if (steps[index]) selectedSteps.add(steps[index]); });
     selectionAnchorStep = anchorIndex === null ? null : steps[anchorIndex] || null;
+    selectionFocusStep = focusIndex === null ? null : steps[focusIndex] || null;
     const selected = getSelectedStepIndexes();
     [EL.checklistPinnedBody, EL.checklistBody].forEach((body) => {
         body?.querySelectorAll('tr[data-step-index]').forEach((row) => {
@@ -3018,10 +3031,15 @@ function setChecklistRowSelection(indexes, anchorIndex = null) {
     });
 }
 
+/** The rows as displayed, which is what the arrow keys walk through. */
+function getChecklistRowOrder() {
+    return [...(EL.checklistBody?.querySelectorAll('tr[data-step-index]') || [])]
+        .map(row => Number(row.dataset.stepIndex));
+}
+
 function handleChecklistRowClick(index, event) {
     const steps = currentData?.steps || [];
-    const order = [...(EL.checklistBody?.querySelectorAll('tr[data-step-index]') || [])]
-        .map(row => Number(row.dataset.stepIndex));
+    const order = getChecklistRowOrder();
     const anchorIndex = steps.indexOf(selectionAnchorStep);
     const next = nextRowSelection(
         { selected: getSelectedStepIndexes(), anchor: anchorIndex < 0 ? null : anchorIndex },
@@ -3029,7 +3047,7 @@ function handleChecklistRowClick(index, event) {
         { toggle: event?.metaKey === true || event?.ctrlKey === true, range: event?.shiftKey === true },
         order
     );
-    setChecklistRowSelection(next.selected, next.anchor);
+    setChecklistRowSelection(next.selected, next.anchor, index);
     // Picking rows ends the editing of a cell elsewhere, so that copy means
     // the rows and not that cell's (empty) text selection.
     if ((event?.metaKey || event?.ctrlKey || event?.shiftKey) && document.activeElement?.classList?.contains('cell-content')) {
@@ -3150,8 +3168,162 @@ async function copySelectedRowReference() {
     }
 }
 
+/**
+ * The Table Editor has two modes, as a block editor does:
+ *
+ *   editing a cell   the caret is in a cell
+ *   selecting rows   no caret; whole rows are picked, shown by a left bar
+ *
+ * Escape goes from the first to the second, and from the second back to
+ * nothing selected. In selecting mode the arrows move the selection, Shift
+ * grows it, Enter returns to the cell last edited and Delete removes the
+ * rows. A dialog, menu or search panel on top keeps Escape for itself, and
+ * an editor inside a row (code divider, ui source, live table cell) keeps
+ * its own keys.
+ */
+function isChecklistCell(node) {
+    return Boolean(node?.classList?.contains('cell-content')) && node.isContentEditable;
+}
+
+/** True while something above the table should answer Escape first. */
+function hasOverlayAboveTable() {
+    return Boolean(document.querySelector('dialog[open]'))
+        || commandPalette?.isOpen() === true
+        || isChecklistSearchOpen()
+        || EL.checklistContextMenu?.hidden === false
+        || EL.checklistFilterMenu?.hidden === false
+        || document.getElementById('checklist-columns-menu')?.hidden === false
+        || Boolean(document.querySelector('.cm-panels'));
+}
+
+/** Leaves the cell being edited and selects its row instead. */
+function enterRowSelectionFromCell(cell) {
+    const row = cell.closest('tr[data-step-index]');
+    const index = Number(row?.dataset.stepIndex);
+    lastEditedCell = Number.isInteger(index) ? `${index}:${cell.dataset.field}` : null;
+    cell.blur();
+    if (!Number.isInteger(index)) return;
+    setChecklistRowSelection([index], index);
+    row.scrollIntoView({ block: 'nearest' });
+}
+
+/** Puts the caret back in a row: the cell last edited, else the first shown. */
+function editRowFromSelection(index) {
+    const row = EL.checklistBody?.querySelector(`tr[data-step-index="${index}"]`);
+    if (!row) return;
+    const cells = [...row.querySelectorAll('.cell-content[contenteditable]')]
+        .filter(cell => cell.offsetParent !== null);
+    if (cells.length === 0) return;
+    const [, wantedField] = (lastEditedCell || '').split(':');
+    const cell = cells.find(item => item.dataset.field === wantedField) || cells[0];
+    cell.focus();
+    row.scrollIntoView({ block: 'nearest' });
+}
+
+function moveChecklistSelection(direction, extend) {
+    const steps = currentData?.steps || [];
+    const order = getChecklistRowOrder();
+    const next = moveRowSelection(
+        {
+            selected: getSelectedStepIndexes(),
+            anchor: steps.indexOf(selectionAnchorStep),
+            focus: steps.indexOf(selectionFocusStep)
+        },
+        direction,
+        { extend },
+        order
+    );
+    if (!next) return;
+    setChecklistRowSelection(next.selected, next.anchor, next.focus);
+    EL.checklistBody?.querySelector(`tr[data-step-index="${next.focus}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+function deleteSelectedRows() {
+    const indexes = [...getSelectedStepIndexes()].sort((a, b) => b - a);
+    if (indexes.length === 0 || !currentData?.steps) return;
+    indexes.forEach((index) => currentData.steps.splice(index, 1));
+    recordHistoryAs(indexes.length > 1 ? `행 ${indexes.length}개 삭제` : '행 삭제');
+    const next = rowAfterDeletion(indexes, currentData.steps.length);
+    setChecklistRowSelection(next === null ? [] : [next], next);
+    syncToEditor();
+    renderChecklist();
+    if (next !== null) setChecklistRowSelection([next], next);
+    showStatusMessage(indexes.length > 1 ? `행 ${indexes.length}개를 삭제했습니다.` : '행을 삭제했습니다.');
+}
+
+/** The menu a right click would open, from the row the keyboard is on. */
+function openContextMenuForSelection() {
+    const steps = currentData?.steps || [];
+    const focus = steps.indexOf(selectionFocusStep);
+    const index = focus >= 0 ? focus : [...getSelectedStepIndexes()][0];
+    if (index === undefined) return false;
+    const row = EL.checklistBody?.querySelector(`tr[data-step-index="${index}"]`);
+    if (!row) return false;
+    const box = row.getBoundingClientRect();
+    openChecklistContextMenu({
+        index,
+        isDivider: UI.isChecklistDividerStep(steps[index]),
+        x: box.left + 24,
+        y: box.bottom
+    });
+    return true;
+}
+
+function setupChecklistBlockMode(table) {
+    if (!table) return;
+    // Before the cell's own Escape handler, which only ends the editing.
+    table.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+        if (event.defaultPrevented || hasOverlayAboveTable()) return;
+        if (!isChecklistCell(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        enterRowSelectionFromCell(event.target);
+    }, true);
+
+    table.addEventListener('focusin', (event) => {
+        if (!isChecklistCell(event.target)) return;
+        const index = Number(event.target.closest('tr[data-step-index]')?.dataset.stepIndex);
+        if (Number.isInteger(index)) lastEditedCell = `${index}:${event.target.dataset.field}`;
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+        if (selectedSteps.size === 0) return;
+        if (isTextEditingElement(document.activeElement)) return;
+        if (hasOverlayAboveTable() && event.key !== 'Escape') return;
+
+        if (event.key === 'Escape') {
+            if (hasOverlayAboveTable()) return;
+            event.preventDefault();
+            setChecklistRowSelection([]);
+            clearStepHighlight();
+            return;
+        }
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            event.preventDefault();
+            moveChecklistSelection(event.key === 'ArrowDown' ? 1 : -1, event.shiftKey);
+            return;
+        }
+        if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+            const steps = currentData?.steps || [];
+            const index = steps.indexOf(selectionFocusStep);
+            if (index < 0) return;
+            event.preventDefault();
+            editRowFromSelection(index);
+            return;
+        }
+        if (event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault();
+            deleteSelectedRows();
+        }
+    });
+}
+
 function setupChecklistRowSelection() {
     const table = document.getElementById('checklist-table');
+    setupChecklistBlockMode(table);
     // A click with a modifier selects rows; it must not also move the caret
     // into a cell or start a text selection across rows. Inside the cell
     // being edited the modifiers keep their text meaning.
@@ -3193,6 +3365,13 @@ function setupChecklistRowSelection() {
         event.clipboardData.setData('text/plain', JSON.stringify(reference, null, 2));
         event.preventDefault();
         showStatusMessage(`${reference.rows.length}개 행의 참조를 복사했습니다.`);
+    });
+
+    document.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || !matchShortcut(event, 'openRowMenu')) return;
+        if (isTextEditingElement(document.activeElement)) return;
+        if (selectedSteps.size === 0) return;
+        if (openContextMenuForSelection()) event.preventDefault();
     });
 
     document.getElementById('statusbar-root')?.addEventListener('click', editRootPath);
